@@ -381,6 +381,57 @@ def test_parse_tool_calls_openai():
     assert result.tool_calls == tool_calls
 
 
+def _openai_tool_call_response(tool_calls: list[dict]) -> RawProviderResponse:
+    return RawProviderResponse(
+        provider="openai",
+        response={
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": tool_calls,
+                    }
+                }
+            ]
+        },
+    )
+
+
+def _wire_call(call_id: str | None, name: str) -> dict:
+    call: dict = {"type": "function", "function": {"name": name, "arguments": "{}"}}
+    if call_id is not None:
+        call["id"] = call_id
+    return call
+
+
+def test_parse_tool_calls_openai_drops_calls_the_backend_skipped():
+    """A requested call the backend skipped (unknown tool) is not replayed.
+
+    It never gets a tool result, so replaying it leaves an unanswered
+    `tool_call_id` that strict OpenAI-compatible providers reject.
+    """
+    msg = Message("user", "q")
+    accepted = _make_tool_call("get_weather")
+    accepted.tool_call_id = "call_1"
+    mot = ModelOutputThunk(value="v", tool_calls=[accepted])
+    mot.raw = _openai_tool_call_response(
+        [_wire_call("call_1", "get_weather"), _wire_call("call_2", "get_time")]
+    )
+    result = msg._parse(mot)
+    assert result.tool_calls == [_wire_call("call_1", "get_weather")]
+
+
+def test_parse_tool_calls_openai_keeps_wire_calls_without_ids():
+    """With no ids to match on, the provider's tool calls are replayed as sent."""
+    msg = Message("user", "q")
+    mot = ModelOutputThunk(value="v", tool_calls=[_make_tool_call("fn")])
+    wire = [_wire_call(None, "fn"), _wire_call(None, "other")]
+    mot.raw = _openai_tool_call_response(wire)
+    result = msg._parse(mot)
+    assert result.tool_calls == wire
+
+
 def test_parse_tool_calls_openai_streamed_choice_shape():
     """Streamed tool calls store the merged choice dict in a top-level envelope shape, matching non-streaming.
 

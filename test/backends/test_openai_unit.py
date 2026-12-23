@@ -965,5 +965,98 @@ async def test_thinking_false_omits_reasoning_effort_against_real_openai():
     assert call_kwargs["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False
 
 
+async def test_skipped_tool_call_is_not_replayed_to_the_provider():
+    """A tool call the backend skips must not reappear on the replayed assistant turn.
+
+    The model asks for a known and an unknown tool; only the known one becomes a
+    `ModelToolCall` and gets a tool result. The next request must not carry the
+    unknown call's id, or OpenAI rejects it: every `tool_call_id` on an assistant
+    message needs a matching `tool` message.
+    """
+    import json
+
+    from mellea.backends.tools import MelleaTool
+    from mellea.stdlib import functional as mfuncs
+    from mellea.stdlib.components import Message
+    from mellea.stdlib.context import ChatContext
+
+    def get_weather(city: str) -> str:
+        """Get the weather.
+
+        Args:
+            city: The city.
+        """
+        return f"sunny in {city}"
+
+    def completion(tool_calls=None, content=None) -> ChatCompletion:
+        return ChatCompletion.model_validate(
+            {
+                "id": "x",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "gpt-4o",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "tool_calls" if tool_calls else "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": content,
+                            "tool_calls": tool_calls,
+                        },
+                    }
+                ],
+            }
+        )
+
+    sent: list[list[dict]] = []
+
+    async def fake_create(**kwargs):
+        sent.append(kwargs["messages"])
+        if len(sent) == 1:
+            return completion(
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": json.dumps({"city": "Paris"}),
+                        },
+                    },
+                    {
+                        "id": "call_2",
+                        "type": "function",
+                        "function": {"name": "get_time", "arguments": "{}"},
+                    },
+                ]
+            )
+        return completion(content="done")
+
+    backend = _make_backend()
+    backend._async_client.chat.completions.create = fake_create  # type: ignore[method-assign]
+
+    out, ctx = await mfuncs.aact(
+        Message("user", "weather and time in Paris?"),
+        ChatContext(),
+        backend,
+        model_options={ModelOption.TOOLS: [MelleaTool.from_callable(get_weather)]},
+        tool_calls=True,
+    )
+    await out.avalue()
+    assert out.tool_calls is not None
+    assert [tc.tool_call_id for tc in out.tool_calls] == ["call_1"]
+    for tool_message in await mfuncs.acall_tools(out, backend):
+        ctx = ctx.add(tool_message)
+
+    follow_up, _ = await mfuncs.aact(Message("user", "thanks"), ctx, backend)
+    await follow_up.avalue()
+
+    assistant = next(m for m in sent[1] if m["role"] == "assistant")
+    answered = {m["tool_call_id"] for m in sent[1] if m["role"] == "tool"}
+    assert [tc["id"] for tc in assistant["tool_calls"]] == ["call_1"]
+    assert answered == {"call_1"}
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

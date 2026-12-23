@@ -254,7 +254,9 @@ class Message(Component["Message"]):
                 return Message(
                     role=msg["role"],
                     content=msg.get("content") or "",
-                    tool_calls=msg.get("tool_calls") or None,
+                    tool_calls=_accepted_wire_tool_calls(
+                        msg.get("tool_calls"), computed.tool_calls
+                    ),
                     thinking=thinking,
                 )
             # Hugging Face (or others). There are no guarantees on how the model represented the function calls.
@@ -290,6 +292,34 @@ class Message(Component["Message"]):
         return Message(
             role="assistant", content=computed.value, thinking=computed.thinking
         )
+
+
+def _accepted_wire_tool_calls(
+    wire_calls: list[dict[str, Any]] | None, accepted: list[ModelToolCall]
+) -> list[dict[str, Any]] | None:
+    """Keep the provider's tool calls that were turned into `ModelToolCall`s.
+
+    The backends skip a requested call they cannot run (an unknown tool name, or
+    arguments that are not valid JSON), so it never gets a tool result. Replaying it
+    on the assistant turn would leave a `tool_calls` entry no `tool` message answers,
+    which spec-strict OpenAI-compatible providers reject with a 400. Calls are
+    matched by id; when an accepted call carries no id there is nothing to match
+    on, and the provider's list is kept as is.
+
+    Args:
+        wire_calls: The `tool_calls` list from the provider's assistant message.
+        accepted: The tool calls the backend extracted from that message.
+
+    Returns:
+        The provider entries whose id matches an accepted call, or `None` if none remain.
+    """
+    if not wire_calls:
+        return None
+    accepted_ids = {getattr(tc, "tool_call_id", None) for tc in accepted}
+    if None in accepted_ids:
+        return wire_calls
+    kept = [tc for tc in wire_calls if tc.get("id") in accepted_ids]
+    return kept or None
 
 
 class ToolMessage(Message):
