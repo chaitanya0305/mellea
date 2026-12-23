@@ -513,13 +513,42 @@ class TestEdgeCases:
         with pytest.raises(ValidationError):
             validate_tool_arguments(tool, args, strict=True)
 
-    def test_whitespace_stripping(self):
-        """Test that whitespace is stripped from strings."""
+    def test_string_whitespace_preserved(self):
+        """Leading and trailing whitespace in string arguments is kept as sent."""
         args = {"message": "  hello world  "}
         tool = MelleaTool.from_callable(simple_tool)
         validated = validate_tool_arguments(tool, args, coerce_types=True)
 
-        assert validated["message"] == "hello world"
+        assert validated["message"] == "  hello world  "
+
+    def test_whitespace_significant_arguments_preserved(self):
+        """Indentation and trailing newlines survive validation (exact-match edits, code)."""
+
+        def str_replace(path: str, old_str: str, new_str: str, lines: list[str]) -> str:
+            """Replace text in a file.
+
+            Args:
+                path: File path.
+                old_str: Exact text to replace.
+                new_str: Replacement text.
+                lines: Extra lines to append.
+            """
+            return path
+
+        args = {
+            "path": "app.py",
+            "old_str": "    return x\n",
+            "new_str": "    return x + 1\n",
+            "lines": ["  indented", "trailing\n"],
+        }
+        tool = MelleaTool.from_callable(str_replace)
+        assert validate_tool_arguments(tool, args) == args
+
+    def test_numeric_coercion_tolerates_surrounding_whitespace(self):
+        """Numbers sent as padded strings still coerce without string stripping."""
+        args = {"count": " 42 "}
+        tool = MelleaTool.from_callable(limit_tool)
+        assert validate_tool_arguments(tool, args) == {"count": 42}
 
     def test_empty_string(self):
         """Test validation with empty string."""

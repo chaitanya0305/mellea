@@ -892,8 +892,10 @@ def validate_tool_arguments(
 
         # Configure model for type coercion if requested
         if coerce_types:
+            # No `str_strip_whitespace`: string arguments are data (code, file
+            # contents, exact-match edit strings) whose leading and trailing
+            # whitespace matters. Numeric/bool coercion does not depend on it.
             model_config = ConfigDict(
-                str_strip_whitespace=True,
                 strict=False,  # Allow type coercion
                 extra="forbid" if strict else "allow",  # Handle extra fields
                 # Enable coercion modes for common LLM output issues
